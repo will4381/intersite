@@ -71,11 +71,17 @@ exception is recorded where a reviewer sees it:
 
 - For a gate: add `{ gate: <name>, target: <file or dependency>, why: "<reason>" }` to `gates.acknowledged` in
   `intersite.yml`. The failing line prints the exact entry. When the exception is about this change and not the
-  file forever (a protected path changed by a rename, say), put `Intersite-Ack: <gate>: <why>` in a commit message
-  instead.
+  file forever, put `Intersite-Ack: <gate>: <target> -- <why>` in a commit message instead, one per finding. A trailer
+  never accepts tamper, test-integrity, secrets, auth or protected findings: fix those, or ask a human to add the
+  `gates.acknowledged` entry. Never take a gate out of `gates.run`, a pack out of `lint.packs`, or turn a rule off to
+  get a change through.
 - For a lint rule: `// oxlint-disable-next-line intersite/<rule> -- <why>` on the line above (in Swift:
   `// swiftlint:disable:next <id> -- <why>`).
 - After fixing existing findings, lower the baseline with `npx intersite lint --write`.
+
+Every exception is told to the user. When `check` prints `accepted:` lines (its last line then says how many), or
+you wrote an acknowledgment, trailer, disable comment or baseline entry yourself, list each one in your reply to the
+user, with what it let through and why, even when everything else passed.
 
 ## Faster loops while working
 

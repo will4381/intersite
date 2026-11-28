@@ -28,17 +28,16 @@ test("needs names what must change instead of a test", async () => {
   assert.equal((await run(r.cwd, ["protected"])).code, 0);
 });
 
-test("an Intersite-Ack trailer accepts the findings for this change only", async () => {
+test("a commit trailer cannot accept a protected path: that takes gates.acknowledged, in the diff", async () => {
   const r = repo({ "src/money/pay.mjs": "export const fee = 1;\n" }, rules);
   r.write({ "src/money/pay.mjs": "export const fee = 2;\n" });
   r.git("add", "-A");
-  r.git("commit", "-qm", "rename the fee", "-m", "Intersite-Ack: protected: a rename the existing test already covers");
-  const passed = await run(r.cwd, ["protected"]);
-  assert.equal(passed.code, 0);
-  assert.match(passed.out[0], /1 acknowledged for this change: a rename the existing test already covers/);
+  r.git("commit", "-qm", "rename the fee", "-m", "Intersite-Ack: protected: src/money/** -- a rename the existing test already covers");
+  const failed = await run(r.cwd, ["protected"]);
+  assert.equal(failed.code, 1);
+  assert.match(failed.out[0], /to gates\.acknowledged in intersite\.yml \(a commit trailer cannot accept a protected finding\)$/);
 
-  r.git("tag", "-f", "base");
-  r.write({ "src/money/pay.mjs": "export const fee = 3;\n" });
-  r.commit("change the fee");
-  assert.equal((await run(r.cwd, ["protected"])).code, 1);
+  const acknowledged = [{ gate: "protected", target: "src/money/**", why: "a rename the existing test already covers" }];
+  r.write({ "intersite.json": JSON.stringify({ project: "t", gates: { base: "base", ...rules, acknowledged } }) });
+  assert.equal((await run(r.cwd, ["protected"])).code, 0);
 });

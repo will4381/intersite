@@ -33,8 +33,10 @@ export async function tamper({ cwd, base }) {
   const context = TAMPER_CONTEXT;
   const sha = resolveBase(cwd, base);
   const now = (/** @type {string} */ path) => (existsSync(join(cwd, path)) ? readFileSync(join(cwd, path), "utf8") : undefined);
-  const list = changes(cwd, sha).filter((c) => (c.status !== "A" && (EVALUATOR.test(c.from) || context.baselines.includes(c.from))) || (SOURCE.test(c.path) && c.status !== "D" && PRAGMA.test(now(c.path) ?? "")));
+  const all = changes(cwd, sha);
+  const renames = all.filter((c) => c.status === "R").map((c) => [c.from, c.path]);
+  const list = all.filter((c) => (c.status !== "A" && (EVALUATOR.test(c.from) || context.baselines.includes(c.from))) || (SOURCE.test(c.path) && c.status !== "D" && PRAGMA.test(now(c.path) ?? "")));
   const before = showMany(cwd, sha, list.map((c) => c.from));
-  const answer = runCore({ command: "tamper", root: cwd, options: { context, changes: list.map((c) => ({ path: c.path, before: before.get(c.from) ?? "", now: c.status === "D" ? null : now(c.path) ?? null })) } });
+  const answer = runCore({ command: "tamper", root: cwd, options: { context: { ...context, renames }, changes: list.map((c) => ({ path: c.path, before: before.get(c.from) ?? "", now: c.status === "D" ? null : now(c.path) ?? null })) } });
   return { findings: fromEngine(answer.findings), summary: answer.summary };
 }

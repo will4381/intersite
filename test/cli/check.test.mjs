@@ -79,10 +79,12 @@ test("the project's own checks run when the change touches their paths; slow one
   const run = (/** @type {string[]} */ ...flags) =>
     new Promise((done) => execFile(process.execPath, [bin, "check", "--skip", "lint", ...flags], { cwd: r.cwd }, (error, stdout) => done({ code: error ? Number(error.code) : 0, lines: stdout.trim().split("\n") })));
 
-  assert.deepEqual(await run(), { code: 0, lines: ["skip suite: slow, run with `intersite check --full`", "ok check: src-ok"] });
+  // Tamper runs with no gate listed, and through --skip: it is what reports a gate or check turned off.
+  assert.deepEqual(await run(), { code: 0, lines: ["skip suite: slow, run with `intersite check --full`", "ok check: tamper, src-ok"] });
+  assert.deepEqual((await run("--skip", "tamper")).lines, ["skip suite: slow, run with `intersite check --full`", "tamper runs anyway: it is what sees a check being turned off", "ok check: tamper, src-ok"]);
   assert.deepEqual(await run("--full"), { code: 1, lines: ["1 failing", "suite: failed with exit 3 | rerun: cd src && node -e \"console.log('1 failing');process.exit(3)\"", "FAIL check: suite"] });
-  assert.deepEqual(await run("--full", "--skip", "suite"), { code: 0, lines: ["ok check: src-ok"] });
-  assert.deepEqual((await run("--all", "--skip", "suite")).lines, ["ok check: src-ok, docs"]);
+  assert.deepEqual(await run("--full", "--skip", "suite"), { code: 0, lines: ["ok check: tamper, src-ok"] });
+  assert.deepEqual((await run("--all", "--skip", "suite")).lines, ["ok check: tamper, src-ok, docs"]);
 });
 
 test("a check named like a built-in stage is refused with one line", async () => {
@@ -114,12 +116,16 @@ test("--json prints one object with each stage's findings and file, and each run
   assert.equal(code, 1);
   const report = JSON.parse(stdout);
   assert.equal(report.ok, false);
-  assert.deepEqual(report.stages.map((/** @type {{ name: string, ok: boolean }} */ s) => [s.name, s.ok]), [["artifacts", false], ["new-deps", true], ["own", false]]);
+  assert.deepEqual(report.stages.map((/** @type {{ name: string, ok: boolean }} */ s) => [s.name, s.ok]), [["artifacts", false], ["new-deps", true], ["tamper", true], ["own", false]]);
   assert.deepEqual(Object.keys(report.stages[0].findings[0]), ["file", "target", "message"]);
   assert.equal(report.stages[0].findings[0].file, "PLAN.md");
-  assert.deepEqual(report.stages[2].output, ["broke", "own: failed with exit 4 | rerun: echo broke; exit 4"]);
+  assert.deepEqual([report.stages[1].accepted[0].target, report.stages[1].accepted[0].by, report.stages[1].accepted[0].why], ["left-pad", "gates.acknowledged", "t"]);
+  assert.deepEqual(report.stages[3].output, ["broke", "own: failed with exit 4 | rerun: echo broke; exit 4"]);
+  // In text, the last line says a finding passed only because it was acknowledged, so the user hears of it.
+  const text = await new Promise((done) => execFile(process.execPath, [bin, "check", "--skip", "lint"], { cwd: r.cwd }, (_error, stdout) => done(String(stdout).trim().split("\n"))));
+  assert.match(/** @type {string[]} */ (text).at(-1) ?? "", /^FAIL check: artifacts, own; 1 finding\(s\) let through by an acknowledgment, each on an `accepted:` line above: tell the user which and why$/);
   const ledger = readFileSync(join(r.cwd, ".intersite", "ledger.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  assert.equal(ledger.length, 1);
+  assert.equal(ledger.length, 2);
   assert.deepEqual(ledger[0].findings, [{ stage: "artifacts", target: "PLAN.md" }, { stage: "own", target: "own" }]);
   assert.deepEqual(ledger[0].acknowledged, [{ stage: "new-deps", target: "left-pad" }]);
 });

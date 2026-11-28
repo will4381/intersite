@@ -21,7 +21,7 @@ test("stats counts what check raised, what was fixed since and what was acknowle
   rmSync(join(r.cwd, "PLAN.md"));
   assert.equal((await intersite(r.cwd, "check", "--skip", "lint")).code, 1);
   r.write({ "src/b.mjs": "export const b = 1;\n" });
-  r.commit("add b\n\nIntersite-Ack: unused: wired in by the next change");
+  r.commit("add b\n\nIntersite-Ack: unused: src/b.mjs -- wired in by the next change\nIntersite-Ack: tamper: intersite.json:gates.run:unused -- accepts nothing, so counts nothing");
 
   const { code, lines } = await intersite(r.cwd, "stats");
   assert.equal(code, 0);

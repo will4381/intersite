@@ -210,8 +210,10 @@ doing and is the owner's call (a matter of design, a tidying, a reading of the d
 pull request it is a notice. Acknowledge one to stop seeing it.
 
 A deliberate exception is always written down where a reviewer sees it: `gates.acknowledged` for a gate, an
-`Intersite-Ack: <gate>: <why>` commit trailer for a gate in one change only, or
-`// oxlint-disable-next-line intersite/<rule> -- <why>` for a lint rule.
+`Intersite-Ack: <gate>: <target> -- <why>` commit trailer for one finding in one change only, or
+`// oxlint-disable-next-line intersite/<rule> -- <why>` for a lint rule. A trailer cannot accept a `tamper`,
+`test-integrity`, `secrets`, `auth` or `protected` finding, and `check` always runs `tamper`, so turning a gate off
+is itself a finding someone has to acknowledge in `intersite.yml`.
 
 ## Lint rules
 

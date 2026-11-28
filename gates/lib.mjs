@@ -28,6 +28,8 @@ export function quietExperimentalWarnings() {
  *   protected: { paths: string[], needs?: string[], why?: string }[], layers?: { name: string, paths: string[] }[],
  *   features?: string }} GateOptions
  * @typedef {{ file?: string, line?: number, target: string, message: string }} Finding `file` relative to the project
+ * @typedef {Finding & { by: string, why: string }} Accepted a finding an acknowledgment let through: `by` names which
+ *   (`gates.acknowledged` or a commit trailer), `why` its reason
  * @typedef {{ findings: Finding[], summary: string, suggestions?: Finding[] }} GateResult `suggestions` are worth
  *   doing and never fail: a matter of design, a tidying, or a reading of the data that its owner has to judge
  * @typedef {{ status: string, path: string, from: string }} Change
@@ -46,7 +48,8 @@ export function databaseUrl() {
  * @param {string} prefix the project's folder from the repository top (`git rev-parse --show-prefix`)
  * @param {string} title @param {{ file?: string, line?: number }} at `file` relative to the project
  * @param {string} text the line a terminal would print
- * @param {"error" | "notice"} [level] a suggestion is a notice: it shows on the pull request and fails nothing
+ * @param {"error" | "warning" | "notice"} [level] a suggestion is a notice: it shows on the pull request and fails
+ *   nothing; an accepted finding is a warning, so a reviewer sees what passed only because someone said so
  */
 export function annotation(prefix, title, { file, line }, text, level = "error") {
   const escape = (/** @type {string} */ s) => s.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
@@ -134,15 +137,25 @@ export function resolveBase(cwd, base) {
 }
 
 /**
- * Every `Intersite-Ack: <gate>: <why>` trailer on the commits `range` names (`<base>..HEAD`, or `--all`).
- * @param {string} cwd @param {string} range @returns {{ sha: string, gate: string, why: string }[]}
+ * The gates that guard the others, and the code a breach costs most in: a commit trailer accepts none of their
+ * findings, because one line in a commit message nobody reads could otherwise clear a weakened gate, a deleted test,
+ * a secret or an unguarded route. Their exceptions go in `gates.acknowledged`, in the diff a reviewer reads.
+ */
+export const UNTRAILED = new Set(["tamper", "test-integrity", "secrets", "auth", "protected"]);
+
+/**
+ * Every `Intersite-Ack: <gate>: <target> -- <why>` trailer on the commits `range` names (`<base>..HEAD`, or `--all`).
+ * `target` is "" on one written the old way, `<gate>: <why>`, which accepts nothing.
+ * @param {string} cwd @param {string} range @returns {{ sha: string, gate: string, target: string, why: string }[]}
  */
 export function ackTrailers(cwd, range) {
   return git(cwd, ["log", range, "--format=%H%x09%(trailers:key=Intersite-Ack,valueonly,separator=%x1f)"]).split("\n").flatMap((line) => {
     const [sha, values = ""] = line.split("\t");
     return values.split("\x1f").flatMap((value) => {
       const gate = value.split(":")[0].trim();
-      return gate ? [{ sha, gate, why: value.slice(value.indexOf(":") + 1).trim() }] : [];
+      const rest = value.slice(value.indexOf(":") + 1).trim();
+      const cut = rest.indexOf(" -- ");
+      return gate ? [{ sha, gate, target: cut < 0 ? "" : rest.slice(0, cut).trim(), why: cut < 0 ? rest : rest.slice(cut + 4).trim() }] : [];
     });
   });
 }

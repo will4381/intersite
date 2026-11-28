@@ -38,7 +38,7 @@ function kindOf(output, code) {
 
 /**
  * @typedef {{ file?: string, line?: number, target: string, message: string }} Finding
- * @typedef {{ name: string, code: number, findings: Finding[], acknowledged: Finding[], suggestions: Finding[], output: string[] }} Record
+ * @typedef {{ name: string, code: number, findings: Finding[], acknowledged: import("../gates/lib.mjs").Accepted[], suggestions: Finding[], output: string[] }} Record
  *   one stage's result; `suggestions` fail nothing; `output` is what a project check or replay printed, kept for `--json`
  */
 
@@ -99,7 +99,7 @@ function gatePool(size) {
   };
   idle.push(...workers);
   return {
-    /** @param {{ argv: string[], cwd: string, silent: boolean }} job @returns {Promise<{ code: number, out: string[], err: string[], findings: Finding[], accepted: Finding[], suggestions?: Finding[] }>} */
+    /** @param {{ argv: string[], cwd: string, silent: boolean }} job @returns {Promise<{ code: number, out: string[], err: string[], findings: Finding[], accepted: import("../gates/lib.mjs").Accepted[], suggestions?: Finding[] }>} */
     run: (job) => new Promise((done) => (queue.push({ job, done }), next())),
     close: () => Promise.all(workers.map((worker) => worker.terminate())),
   };
@@ -110,7 +110,7 @@ function gatePool(size) {
  * replay would print is kept as the stage's output, and replay's `FAIL` lines are its findings.
  * @param {{ name: string, command: string, argv: string[], check?: { name: string, run: string, cwd: string } }} stage
  * @param {string} cwd @param {Record} record @param {boolean} silent
- * @param {Promise<{ code: number, out: string[], err: string[], findings: Finding[], accepted: Finding[], suggestions?: Finding[] }>} [pooled] the stage's answer from a gate worker
+ * @param {Promise<{ code: number, out: string[], err: string[], findings: Finding[], accepted: import("../gates/lib.mjs").Accepted[], suggestions?: Finding[] }>} [pooled] the stage's answer from a gate worker
  * @returns {Promise<number>}
  */
 async function runStage(stage, cwd, record, silent, pooled) {
@@ -131,7 +131,7 @@ async function runStage(stage, cwd, record, silent, pooled) {
     return run(stage.argv, { cwd, quiet: true, silent, collect });
   }
   if (stage.command === "gate") {
-    /** @param {{ findings: Finding[], accepted: Finding[], suggestions?: Finding[] }} result */
+    /** @param {{ findings: Finding[], accepted: import("../gates/lib.mjs").Accepted[], suggestions?: Finding[] }} result */
     const collect = ({ findings, accepted, suggestions = [] }) => {
       record.findings.push(...findings);
       record.acknowledged.push(...accepted);
@@ -194,13 +194,23 @@ export default async function check(argv, { cwd }) {
   const tag = await upgrade;
   if (inRepo) addToLedger(cwd, flags.base ?? config.gates.base, records);
   if (flags.json) {
-    console.log(JSON.stringify({ ok: !failed.length, stages: records.map(({ name, code, findings, suggestions, output }) => ({ name, ok: code === 0, code, findings, ...(suggestions.length && { suggestions }), ...(output.length && { output }) })), skipped, ...(tag && { upgrade: tag }) }));
+    console.log(JSON.stringify({ ok: !failed.length, stages: records.map(({ name, code, findings, acknowledged, suggestions, output }) => ({ name, ok: code === 0, code, findings, ...(acknowledged.length && { accepted: acknowledged }), ...(suggestions.length && { suggestions }), ...(output.length && { output }) })), skipped, ...(tag && { upgrade: tag }) }));
     return worst;
   }
   if (tag) console.log(`upgrade intersite: ${tag} is out and this is v${installed}; install github:will4381/intersite#${tag} as a dev dependency (npm i -D, or the project's package manager), then run \`npx intersite init\``);
   const ran = stages.map((stage) => stage.name);
-  console.log(failed.length > 0 ? `FAIL check: ${failed.join(", ")}` : `ok check: ${ran.join(", ") || "no stages ran"}`);
+  console.log(`${failed.length > 0 ? `FAIL check: ${failed.join(", ")}` : `ok check: ${ran.join(", ") || "no stages ran"}`}${acceptedNote(records)}`);
   return worst;
+}
+
+/**
+ * What the last line adds when an acknowledgment let a finding through: the run passed it, but a person decides
+ * whether it should have, so whoever the change is for must hear of each one.
+ * @param {Record[]} records
+ */
+function acceptedNote(records) {
+  const n = records.reduce((sum, r) => sum + r.acknowledged.length, 0);
+  return n ? `; ${n} finding(s) let through by an acknowledgment, each on an \`accepted:\` line above: tell the user which and why` : "";
 }
 
 /**
@@ -253,7 +263,8 @@ async function planStages(cwd, config, flags, inRepo, note) {
     if (why) note(`skip replay: ${why}`);
     else stages.push({ name: "replay", command: "replay", argv: [] });
   }
-  return stages.filter((stage) => !skip.has(stage.name));
+  if (inRepo && skip.has("tamper")) note("tamper runs anyway: it is what sees a check being turned off");
+  return stages.filter((stage) => stage.name === "tamper" || !skip.has(stage.name));
 }
 
 /**
@@ -262,8 +273,9 @@ async function planStages(cwd, config, flags, inRepo, note) {
  * @returns {Stage[]}
  */
 function gateStages(config, flags, base) {
-  // The protected gate needs no listing: writing a `gates.protected` rule turns it on.
-  const gates = new Set([...config.gates.run, ...(config.gates.protected.length ? ["protected"] : [])]);
+  // The protected gate needs no listing: writing a `gates.protected` rule turns it on. Tamper always runs: a change
+  // that drops it from `gates.run` would otherwise drop the one gate that reports a gate dropped.
+  const gates = new Set([...config.gates.run, "tamper", ...(config.gates.protected.length ? ["protected"] : [])]);
   return [...gates].map((gate) => ({ name: gate, command: "gate", argv: flags.all && WHOLE.has(gate) ? [gate, "--all"] : [gate, ...base] }));
 }
 

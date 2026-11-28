@@ -13,7 +13,7 @@ import { duplicates } from "../gates/duplicates.mjs";
 import { productCodeGate } from "../gates/core.mjs";
 import { graphGate, imports } from "../gates/imports.mjs";
 import { failsOnBase } from "../gates/fails-on-base.mjs";
-import { EMPTY_TREE, GateError, ackTrailers, annotation, inGitHubActions, projectPrefix, resolveBase } from "../gates/lib.mjs";
+import { EMPTY_TREE, GateError, UNTRAILED, ackTrailers, annotation, inGitHubActions, projectPrefix, resolveBase } from "../gates/lib.mjs";
 import { mutation } from "../gates/mutation.mjs";
 import { naming } from "../gates/naming.mjs";
 import { newDeps } from "../gates/new-deps.mjs";
@@ -59,8 +59,9 @@ const usage = `usage: intersite gate <${Object.keys(gates).join("|")}> [--base <
  * @param {string} name
  * @param {{ cwd: string, config: import("../shared/config.mjs").Config, flags?: Partial<import("../gates/lib.mjs").GateOptions>, all?: boolean, fresh?: boolean }} options
  *   `fresh`: count recorded findings too, to record them again
- * @returns {Promise<import("../gates/lib.mjs").GateResult & { accepted: import("../gates/lib.mjs").Finding[], suggestions: import("../gates/lib.mjs").Finding[] }>}
- *   `accepted`: findings an acknowledgment let through, which `stats` counts; `suggestions`: those still to be read
+ * @returns {Promise<import("../gates/lib.mjs").GateResult & { accepted: import("../gates/lib.mjs").Accepted[], suggestions: import("../gates/lib.mjs").Finding[] }>}
+ *   `accepted`: findings an acknowledgment let through, printed so the person the change is for hears of each, and
+ *   counted by `stats`; `suggestions`: those still to be read
  */
 export async function runGate(name, { cwd, config, flags = {}, all = false, fresh = false }) {
   const { base, testPaths, testCmd, setup, duplicateLines, mutants, entryPaths, acknowledged } = config.gates;
@@ -70,24 +71,30 @@ export async function runGate(name, { cwd, config, flags = {}, all = false, fres
   const result = await gates[name]({ ...options, ...flags, ...(all && { base: EMPTY_TREE }) });
   const recorded = new Set(all && !fresh ? readBaseline(cwd)[name] : []);
   const fresher = result.findings.filter((f) => !recorded.has(f.target));
-  const isAcknowledged = (/** @type {import("../gates/lib.mjs").Finding} */ f) => acknowledged.some((a) => a.gate === name && a.target === f.target);
+  const ackOf = (/** @type {import("../gates/lib.mjs").Finding} */ f) => acknowledged.find((a) => a.gate === name && a.target === f.target);
+  const isAcknowledged = (/** @type {import("../gates/lib.mjs").Finding} */ f) => Boolean(ackOf(f));
   const findings = fresher.filter((f) => !isAcknowledged(f));
   // A suggestion is dropped the same two ways a finding is: recorded in the baseline, or acknowledged.
   const suggestions = (result.suggestions ?? []).filter((f) => !recorded.has(f.target) && !isAcknowledged(f));
-  const why = findings.length && !all ? acknowledgedInCommits(cwd, flags.base ?? base, name) : "";
-  if (why) return { findings: [], suggestions, summary: `${result.summary}; ${findings.length} acknowledged for this change: ${why}`, accepted: fresher };
-  return { findings, suggestions, summary: result.summary, accepted: fresher.filter(isAcknowledged) };
+  const trailed = findings.length && !all && !UNTRAILED.has(name) ? acknowledgedInCommits(cwd, flags.base ?? base, name) : new Map();
+  const left = findings.filter((f) => !trailed.has(f.target));
+  const byTrailer = findings.filter((f) => trailed.has(f.target));
+  const why = [...new Set(byTrailer.map((f) => trailed.get(f.target)))].join("; ");
+  const summary = byTrailer.length ? `${result.summary}; ${byTrailer.length} acknowledged for this change: ${why}` : result.summary;
+  const inConfig = fresher.filter(isAcknowledged).map((f) => ({ ...f, by: "gates.acknowledged", why: ackOf(f)?.why ?? "" }));
+  return { findings: left, suggestions, summary, accepted: [...inConfig, ...byTrailer.map((f) => ({ ...f, by: "a commit trailer", why: trailed.get(f.target) ?? "" }))] };
 }
 
 /**
- * The reason an `Intersite-Ack: <gate>: <why>` trailer on a commit since the base gives for accepting this gate's
- * findings in this change only, or "". Unlike `gates.acknowledged`, it never exempts a later change.
- * @param {string} cwd @param {string} base @param {string} name
+ * The targets `Intersite-Ack: <gate>: <target> -- <why>` trailers on the commits since the base accept for this
+ * change only, each with its reason. A trailer names one finding: unlike `gates.acknowledged`, it never exempts a
+ * later change, and one without a target accepts nothing.
+ * @param {string} cwd @param {string} base @param {string} name @returns {Map<string, string>}
  */
 function acknowledgedInCommits(cwd, base, name) {
   const from = resolveBase(cwd, base);
-  if (from === EMPTY_TREE) return "";
-  return ackTrailers(cwd, `${from}..HEAD`).find((t) => t.gate === name && t.why)?.why ?? "";
+  if (from === EMPTY_TREE) return new Map();
+  return new Map(ackTrailers(cwd, `${from}..HEAD`).filter((t) => t.gate === name && t.target && t.why).map((t) => [t.target, t.why]));
 }
 
 /**
@@ -203,21 +210,37 @@ async function recordGate(name, cwd, config, flags) {
 }
 
 /**
+ * The way besides `gates.acknowledged` to accept one finding: re-recording the baseline with `--all`, or a commit
+ * trailer naming it, which a guard gate never takes.
+ * @param {string} name @param {string} target @param {boolean | undefined} all
+ */
+function otherWay(name, target, all) {
+  if (all) return `, or record today's with \`intersite gate ${name} --all --write\``;
+  if (UNTRAILED.has(name)) return ` (a commit trailer cannot accept a ${name} finding)`;
+  return `, or for this change only a commit trailer \`Intersite-Ack: ${name}: ${target} -- <why>\``;
+}
+
+/**
  * Prints a gate's result: `--json`, the success line, or one line per finding (a GitHub annotation in Actions).
- * @param {string} name @param {import("../gates/lib.mjs").GateResult} result
+ * @param {string} name @param {import("../gates/lib.mjs").GateResult & { accepted?: import("../gates/lib.mjs").Accepted[] }} result
  * @param {{ json?: boolean, all?: boolean, quiet: boolean, cwd: string }} how
  */
-function show(name, { findings, summary, suggestions = [] }, { json, all, quiet, cwd }) {
-  if (json) return console.log(JSON.stringify({ gate: name, ok: !findings.length, summary, findings, ...(suggestions.length && { suggestions }) }));
+function show(name, { findings, summary, suggestions = [], accepted = [] }, { json, all, quiet, cwd }) {
+  if (json) return console.log(JSON.stringify({ gate: name, ok: !findings.length, summary, findings, ...(suggestions.length && { suggestions }), ...(accepted.length && { accepted }) }));
   if (!findings.length && !quiet) console.log(`ok gate ${name}: ${summary}`);
   const prefix = inGitHubActions() ? projectPrefix(cwd) : "";
   for (const f of findings) {
-    const text = `${f.message} | to accept: add { "gate": "${name}", "target": "${f.target}", "why": "…" } to gates.acknowledged in intersite.yml${all ? `, or record today's with \`intersite gate ${name} --all --write\`` : `, or for this change only a commit trailer \`Intersite-Ack: ${name}: <why>\``}`;
+    const text = `${f.message} | to accept: add { "gate": "${name}", "target": "${f.target}", "why": "…" } to gates.acknowledged in intersite.yml${otherWay(name, f.target, all)}`;
     console.log(inGitHubActions() ? annotation(prefix, `intersite ${name}`, f, text) : text);
   }
   // A suggestion is printed after what fails, says that it is one, and is a notice on a pull request.
   for (const f of suggestions) {
     const text = `suggestion: ${f.message} | it fails nothing; to stop seeing it: add { "gate": "${name}", "target": "${f.target}", "why": "…" } to gates.acknowledged in intersite.yml${all ? `, or record today's with \`intersite gate ${name} --all --write\`` : ""}`;
     console.log(inGitHubActions() ? annotation(prefix, `intersite ${name}`, f, text, "notice") : text);
+  }
+  // An accepted finding passes, but never quietly: the line says what it was and who let it through, and why.
+  for (const f of accepted) {
+    const text = `accepted: ${f.message} | let through by ${f.by}: ${f.why}`;
+    console.log(inGitHubActions() ? annotation(prefix, `intersite ${name}`, f, text, "warning") : text);
   }
 }

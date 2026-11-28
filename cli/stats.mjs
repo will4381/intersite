@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { runCore } from "../gates/core.mjs";
-import { GateError, ackTrailers } from "../gates/lib.mjs";
+import { GateError, UNTRAILED, ackTrailers } from "../gates/lib.mjs";
 import { loadConfig } from "../shared/config.mjs";
 
 /** @param {number} part @param {number} whole */
@@ -25,7 +25,7 @@ export default async function stats(argv, { cwd }) {
   const ledger = existsSync(ledgerPath) ? readFileSync(ledgerPath, "utf8") : "";
   let answer;
   try {
-    answer = runCore({ command: "stats", root: cwd, options: { ledger, acknowledged: loadConfig(cwd).gates.acknowledged, trailers: ackTrailers(cwd, "--all").map(({ sha, gate }) => ({ sha, gate })) } });
+    answer = runCore({ command: "stats", root: cwd, options: { ledger, acknowledged: loadConfig(cwd).gates.acknowledged, trailers: ackTrailers(cwd, "--all").filter((t) => t.target && !UNTRAILED.has(t.gate)).map(({ sha, gate }) => ({ sha, gate })) } });
   } catch (error) {
     if (!(error instanceof GateError)) throw error;
     console.error(`stats: ${error.message}`);

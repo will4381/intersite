@@ -153,6 +153,7 @@ test("config globs and acknowledged targets are relative to the project, default
   ]);
   assert.deepEqual(lines((await run(r.cwd, ["artifacts"])).out).sort(), [
     "NOTES.md looks like a working note: delete it, or move what should last into the README",
+    "accepted: PLAN.md looks like a working note: delete it, or move what should last into the README",
     "src/api.gen.ts matches gates.artifacts: delete it",
   ]);
 });

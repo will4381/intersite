@@ -135,7 +135,7 @@ export default async function Page({ params }) {
 }
 `;
 
-const accept = (/** @type {string} */ target) => ` | to accept: add { "gate": "similar", "target": "${target}", "why": "…" } to gates.acknowledged in intersite.yml, or for this change only a commit trailer \`Intersite-Ack: similar: <why>\``;
+const accept = (/** @type {string} */ target) => ` | to accept: add { "gate": "similar", "target": "${target}", "why": "…" } to gates.acknowledged in intersite.yml, or for this change only a commit trailer \`Intersite-Ack: similar: ${target} -- <why>\``;
 
 test("a component copied with every name changed and props reordered is reported with both locations", async () => {
   const r = repo({ "src/components/ProfileCard.jsx": profileCard, "src/components/SignupForm.jsx": signupForm });

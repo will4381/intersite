@@ -6,10 +6,14 @@ It prints one line per finding, with the command that reruns just that finding.
 - **Never make a check pass by weakening it.** Do not delete, skip or loosen a test, special-case a test's inputs,
   or silence a lint rule. If a test, a replayed case or a rule looks wrong, stop and say so, and if the same finding
   is still there after three honest attempts, stop and report it as a conflict for a human. A real exception goes
-  in `intersite.yml` under `gates.acknowledged` with a reason, for one change only as a commit trailer
-  `Intersite-Ack: <gate>: <why>`, or on one line as
-  `// oxlint-disable-next-line intersite/<rule> -- <why>`, where a reviewer will see it. Security and test rules
-  cannot be waived in a comment: fix the code.
+  in `intersite.yml` under `gates.acknowledged` with a reason, for one finding in one change as a commit
+  trailer `Intersite-Ack: <gate>: <target> -- <why>` (never for tamper, test-integrity, secrets, auth or protected), or
+  on one line as `// oxlint-disable-next-line intersite/<rule> -- <why>`, where a reviewer will see it. Security and
+  test rules cannot be waived in a comment: fix the code. Taking a gate out of `gates.run` or a pack out of
+  `lint.packs`, turning a rule off, moving a check into a script that always exits 0, recording new findings in the
+  baseline, or deleting the tests a rule flagged is weakening too: those are a human's call, asked for each one.
+  When a check passes with `accepted:` lines, or you added an acknowledgment, a trailer, a disable comment or a
+  baseline entry, tell the user in your reply: each one, what it let through and why. Never let one pass unmentioned.
 - **Fix a bug by reproducing it first.** With a reference from a user or a log, run
   `npx intersite replay --id <ref> --verbose`. Otherwise write the failing test, then the fix. The new test must
   fail without the fix: `npx intersite gate fails-on-base --cmd "<the project's test command>"`.

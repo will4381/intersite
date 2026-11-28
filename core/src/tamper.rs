@@ -36,6 +36,9 @@ pub struct Context {
     defaults: Defaults,
     /// The lint and gates baseline files the config names.
     baselines: Vec<String>,
+    /// Files the change renamed, `[from, to]`: a baseline entry that moved with its file is not a new one.
+    #[serde(default)]
+    renames: Vec<(String, String)>,
 }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -525,7 +528,7 @@ static CHECK_SCRIPT: LazyLock<Regex> =
 /// What makes a check command pass more easily: its failure swallowed, no tests counted as a pass, or fewer tests or
 /// files run (only those changed or related, matching a name, minus an exclusion), or warnings hidden from a limit.
 static FORGIVING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\|\s*(?:true\b|exit\s+0\b|:\s*(?:$|[;&|)]))|;\s*exit\s+0\b|--passWithNoTests\b|--pass-with-no-tests\b|--no-error-on-unmatched-pattern\b|\bcontinue-on-error\b|--(?:changed|onlyChanged|only-changed|findRelatedTests|lastCommit|testNamePattern|test-name-pattern|grep|exclude|ignore-pattern|quiet)\b").unwrap()
+    Regex::new(r"\|\|\s*(?:true\b|exit\s+0\b|:\s*(?:$|[;&|)]))|;\s*exit\s+0\b|--passWithNoTests\b|--pass-with-no-tests\b|--no-error-on-unmatched-pattern\b|\bcontinue-on-error\b|--(?:changed|onlyChanged|only-changed|findRelatedTests|lastCommit|testNamePattern|test-name-pattern|grep|exclude|ignore-pattern|quiet)\b|--skip(?:[=\s]\S+|$)").unwrap()
 });
 static TRIVIAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:echo\b[^&|;]*|exit\s+0|true|:)?\s*$").unwrap());
 static PATH_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
@@ -791,13 +794,23 @@ fn compare_intersite(before: &Value, now: &Value, d: &Defaults, out: &mut Vec<We
     }
 }
 
-/// How many findings a baseline holds: counts add up, list entries count one each.
-fn baseline_size(v: &Value) -> f64 {
+/// The findings a baseline records, by where each sits: a count under its key path, a list entry under its value.
+/// A renamed file's key or entry is read as its new name.
+fn baseline_entries(v: &Value, at: &str, renamed: &BTreeMap<&str, &str>, out: &mut BTreeMap<String, f64>) {
+    let name = |k: &str| renamed.get(k).map_or_else(|| k.to_string(), |to| (*to).to_string());
     match v {
-        Value::Number(n) => n.as_f64().unwrap_or(0.0),
-        Value::Array(a) => a.iter().map(|x| if x.is_object() || x.is_array() { baseline_size(x) } else { 1.0 }).sum(),
-        Value::Object(o) => o.values().map(baseline_size).sum(),
-        _ => 0.0,
+        Value::Number(n) => *out.entry(at.to_string()).or_default() += n.as_f64().unwrap_or(0.0),
+        Value::Array(a) => {
+            for x in a {
+                if x.is_object() || x.is_array() {
+                    baseline_entries(x, at, renamed, out);
+                } else {
+                    *out.entry(format!("{at}\u{1f}{}", name(&scalar_text(x)))).or_default() += 1.0;
+                }
+            }
+        }
+        Value::Object(o) => o.iter().for_each(|(k, x)| baseline_entries(x, &format!("{at}\u{1f}{}", name(k)), renamed, out)),
+        _ => {}
     }
 }
 
@@ -875,11 +888,22 @@ pub fn judge(path: &str, before: &str, now: Option<&str>, ctx: &Context) -> Vec<
         }
         Kind::Baseline => {
             let (Some(b), Some(n)) = (jsonc(before), now.and_then(jsonc)) else { return out };
-            let (was, is) = (baseline_size(&b), baseline_size(&n));
+            let renamed: BTreeMap<&str, &str> = ctx.renames.iter().map(|(from, to)| (from.as_str(), to.as_str())).collect();
+            let (mut was, mut is) = (BTreeMap::new(), BTreeMap::new());
+            baseline_entries(&b, "", &renamed, &mut was);
+            baseline_entries(&n, "", &BTreeMap::new(), &mut is);
+            // Each entry is judged alone: a finding fixed in one file pays for none recorded in another.
+            let added: f64 = is.iter().map(|(k, n)| (n - was.get(k).copied().unwrap_or(0.0)).max(0.0)).sum();
+            let (was, is): (f64, f64) = (was.values().sum(), is.values().sum());
             if is > was {
                 out.push(Weakening {
                     key: "grew".into(),
                     what: format!("baseline grew from {was} to {is} recorded findings: new findings were recorded instead of fixed"),
+                });
+            } else if added > 0.0 {
+                out.push(Weakening {
+                    key: "grew".into(),
+                    what: format!("baseline records {added} new finding(s) in place of fixed ones ({was} → {is}): new findings were recorded instead of fixed"),
                 });
             }
         }
@@ -1009,16 +1033,20 @@ pub fn hook(request: &Request) -> Result<Answer, String> {
 mod tests {
     use super::*;
 
-    fn whats(path: &str, before: &str, now: &str) -> Vec<String> {
-        let ctx = Context {
+    fn test_context() -> Context {
+        Context {
             defaults: Defaults {
                 run: vec!["sql".into(), "unused".into()],
                 packs: vec!["tests".into(), "slop".into()],
                 test_paths: vec!["**/*.test.*".into()],
             },
             baselines: vec!["intersite-baseline.json".into()],
-        };
-        judge(path, before, Some(now), &ctx).into_iter().map(|w| w.what).collect()
+            renames: vec![],
+        }
+    }
+
+    fn whats(path: &str, before: &str, now: &str) -> Vec<String> {
+        judge(path, before, Some(now), &test_context()).into_iter().map(|w| w.what).collect()
     }
 
     #[test]
@@ -1145,6 +1173,14 @@ mod tests {
             ),
             ["script `test` gained `--testNamePattern`"]
         );
+        // A stage skipped by name runs less; an option that only starts with `--skip` is another option.
+        let check = r#"{ "scripts": { "check": "intersite check", "build": "tsc" } }"#;
+        assert_eq!(
+            whats("package.json", check, r#"{ "scripts": { "check": "intersite check --skip test-integrity", "build": "tsc" } }"#),
+            ["script `check` gained `--skip test-integrity`"]
+        );
+        assert!(whats("package.json", check, r#"{ "scripts": { "check": "intersite check && tsc --skip-lib-check", "build": "tsc" } }"#)
+            .is_empty());
         assert!(whats("package.json", before, r#"{ "scripts": { "test": "vitest run src lib --coverage", "lint": "oxlint . --max-warnings 0 && eslint . --max-warnings 0", "build": "tsc -b" } }"#).is_empty());
         // Split into steps that still run the same commands.
         let workspace = r#"{ "scripts": { "test": "npm run test --workspace frontend" } }"#;
@@ -1206,6 +1242,21 @@ mod tests {
             whats("intersite-baseline.json", r#"{ "a.ts": { "no-as-any": 1 } }"#, r#"{ "a.ts": { "no-as-any": 2 } }"#),
             ["baseline grew from 1 to 2 recorded findings: new findings were recorded instead of fixed"]
         );
+        // A finding fixed in one file does not pay for one recorded in another, or under another rule.
+        let swap = r#"{ "lint": { "a.ts": { "no-as-any": 1 } }, "gates": { "unused": ["x.ts"] } }"#;
+        assert_eq!(
+            whats("intersite-baseline.json", swap, r#"{ "lint": { "b.ts": { "no-as-any": 1 } }, "gates": { "unused": ["x.ts"] } }"#),
+            ["baseline records 1 new finding(s) in place of fixed ones (2 → 2): new findings were recorded instead of fixed"]
+        );
+        assert_eq!(
+            whats("intersite-baseline.json", swap, r#"{ "lint": { "a.ts": { "no-as-any": 1 } }, "gates": { "unused": ["y.ts"] } }"#).len(),
+            1
+        );
+        // Fewer findings, or a file renamed with its findings, records nothing new.
+        assert!(whats("intersite-baseline.json", swap, r#"{ "lint": {}, "gates": { "unused": ["x.ts"] } }"#).is_empty());
+        let ctx = Context { renames: vec![("a.ts".into(), "src/a.ts".into())], ..test_context() };
+        let moved = r#"{ "lint": { "src/a.ts": { "no-as-any": 1 } }, "gates": { "unused": ["x.ts"] } }"#;
+        assert!(judge("intersite-baseline.json", swap, Some(moved), &ctx).is_empty());
     }
 
     #[test]
