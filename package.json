@@ -1,6 +1,6 @@
 {
   "name": "intersite",
-  "version": "1.0.0-rc.27",
+  "version": "1.0.0-rc.28",
   "private": true,
   "type": "module",
   "description": "Oxlint rules for the mistakes agents make, and a Rust engine that reads the whole repository: similar code, the import graph, schemas and repeated decisions.",

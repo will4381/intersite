@@ -15,7 +15,7 @@ the whole repository for what a per-file linter cannot see. No config file, no b
 ## Install
 
 ```bash
-npm i -D github:will4381/intersite#v1.0.0-rc.27 oxlint @oxlint/plugins
+npm i -D github:will4381/intersite#v1.0.0-rc.28 oxlint @oxlint/plugins
 ```
 
 Extend the preset in `.oxlintrc.json`, and turn off what does not fit the project there:
