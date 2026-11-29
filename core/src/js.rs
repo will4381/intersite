@@ -30,12 +30,6 @@ pub struct DbInLoop {
     pub loop_line: u32,
 }
 
-pub struct RegexSite {
-    pub line: u32,
-    pub pattern: String,
-    pub name: Option<String>,
-}
-
 /// A Supabase or knex `.delete()` / `.update()` on a table with no filter in its chain: every row.
 pub struct Wipe {
     pub line: u32,
@@ -47,7 +41,6 @@ pub struct Wipe {
 pub struct Facts {
     pub sql: Vec<SqlSite>,
     pub db_in_loops: Vec<DbInLoop>,
-    pub regexes: Vec<RegexSite>,
     pub wipes: Vec<Wipe>,
 }
 
@@ -105,7 +98,6 @@ struct Walker<'s> {
     /// The loop each enclosing function body sits in, innermost last: a function resets it, a per-item callback sets it.
     loops: Vec<Option<u32>>,
     pending_loop: Option<u32>,
-    names: Vec<String>,
     seen_sql: std::collections::HashSet<u32>,
     /// Calls already read as part of a longer chain, by span start.
     chained: std::collections::HashSet<u32>,
@@ -207,12 +199,6 @@ impl<'s> Walker<'s> {
         let line = self.line(top.span.start);
         self.facts.wipes.push(Wipe { line, method: method.to_string(), table });
     }
-
-    fn regex(&mut self, offset: u32, pattern: String) {
-        let line = self.line(offset);
-        let name = self.names.last().cloned();
-        self.facts.regexes.push(RegexSite { line, pattern, name });
-    }
 }
 
 /// The text of a template with each `${…}` as a positional parameter, `$1`, `$2`.
@@ -294,11 +280,6 @@ impl<'a, 's> Visit<'a> for Walker<'s> {
                 }
             }
         }
-        if callee == "RegExp" || callee == "new RegExp" {
-            if let Some(Expression::StringLiteral(s)) = it.arguments.first().and_then(|a| a.as_expression()) {
-                self.regex(s.span.start, s.value.as_str().to_string());
-            }
-        }
         let per_item = it.callee.as_member_expression().is_some() && PER_ITEM.contains(&method);
         if !per_item {
             walk::walk_call_expression(self, it);
@@ -315,15 +296,6 @@ impl<'a, 's> Visit<'a> for Walker<'s> {
             self.visit_argument(argument);
             self.pending_loop = None;
         }
-    }
-
-    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
-        if self.text(&it.callee) == "RegExp" {
-            if let Some(Expression::StringLiteral(s)) = it.arguments.first().and_then(|a| a.as_expression()) {
-                self.regex(s.span.start, s.value.as_str().to_string());
-            }
-        }
-        walk::walk_new_expression(self, it);
     }
 
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
@@ -368,36 +340,11 @@ impl<'a, 's> Visit<'a> for Walker<'s> {
         walk::walk_template_literal(self, it);
     }
 
-    fn visit_reg_exp_literal(&mut self, it: &RegExpLiteral<'a>) {
-        self.regex(it.span.start, it.regex.pattern.text.as_str().to_string());
-    }
-
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         if let Some(Expression::CallExpression(call)) = &it.init {
             self.kept.insert(call.span.start);
         }
-        let name = match &it.id {
-            BindingPattern::BindingIdentifier(id) => Some(id.name.as_str().to_string()),
-            _ => None,
-        };
-        if let Some(n) = &name {
-            self.names.push(n.clone());
-        }
         walk::walk_variable_declarator(self, it);
-        if name.is_some() {
-            self.names.pop();
-        }
-    }
-
-    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
-        let key = it.key.static_name().map(|k| k.to_string());
-        if let Some(k) = &key {
-            self.names.push(k.clone());
-        }
-        walk::walk_object_property(self, it);
-        if key.is_some() {
-            self.names.pop();
-        }
     }
 }
 
@@ -446,7 +393,6 @@ pub fn facts(path: &str, src: &str) -> Option<Facts> {
             facts: Facts::default(),
             loops: vec![None],
             pending_loop: None,
-            names: vec![],
             seen_sql: Default::default(),
             chained: Default::default(),
             kept: Default::default(),
@@ -461,7 +407,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_sql_queries_in_loops_and_named_regexes() {
+    fn finds_sql_queries_in_loops() {
         let src = "const EMAIL = /^[^@]+@[^@]+$/;\nexport async function load(ids) {\n  for (const id of ids) {\n    await prisma.user.findUnique({ where: { id } });\n  }\n  await Promise.all(ids.map((id) => db.select().from(users)));\n  return pool.query(`SELECT * FROM users WHERE id = ${ids[0]}`);\n}\n";
         let f = facts("a.ts", src).unwrap();
         assert_eq!(
@@ -470,6 +416,5 @@ mod tests {
         );
         assert_eq!(f.sql.len(), 1);
         assert_eq!(f.sql[0].text, "SELECT * FROM users WHERE id = $1");
-        assert_eq!(f.regexes[0].name.as_deref(), Some("EMAIL"));
     }
 }

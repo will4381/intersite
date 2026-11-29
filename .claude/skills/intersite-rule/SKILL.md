@@ -8,63 +8,47 @@ description: Add an Intersite lint rule so a mistake can never be written again.
 First pick the strongest place to encode the lesson, in this order, and stop at the first that works:
 
 1. **Architecture**: make the mistake impossible to write (one module owns the decision; the wrong call has no export).
-2. **Types**: make it fail to compile (a branded ID, a union instead of optional fields, a non-empty tuple).
-3. **Lint**: a rule, below, when the shape of the code is the mistake.
-4. **Test**: when only running the code shows it.
-5. **Docs**: last, when none of the above can say it.
+2. **Types**: make it fail to compile (a branded ID, a union instead of optional fields, a non-empty tuple, an Effect
+   error channel).
+3. **An existing tool**: an Oxlint rule (`npx oxlint --rules`), Effect TSGO or Knip. Turn the Oxlint rule on in
+   `plugin/oxlintrc.json`.
+4. **An Intersite rule**, below, when the shape of the code is the mistake.
+5. **Test**: when only running the code shows it.
 
-A rule is one YAML entry: a syntax-tree selector, a message, and examples. No code.
-
-## 1. Add it to `lint.custom` in `intersite.yml`
+## 1. A selector rule: one YAML entry in `plugin/packs/<area>.yml`
 
 ```yaml
-lint:
-  custom:
-    - id: no-raw-fetch
-      selector: CallExpression[callee.name='fetch']
-      message: Call the API through apiClient so errors and auth are handled. Import it from src/api/client.
-      files: [src/**]
-      bad:
-        - fetch('/v1/things')
-      good:
-        - apiClient.get('/v1/things')
+  - id: no-raw-fetch
+    pack: slop
+    selector: CallExpression[callee.name='fetch']
+    message: Call the API through apiClient so errors and auth are handled. Import it from src/api/client.
+    bad:
+      - fetch('/v1/things')
+    good:
+      - apiClient.get('/v1/things')
 ```
 
-- `selector` uses ESLint selector syntax over the syntax tree: `CallExpression`, `MemberExpression`, `Identifier`,
-  `JSXOpeningElement`, `TSAsExpression`, with attribute tests such as `[callee.property.name='then']`, regular
-  expressions such as `[name=/^tmp/]`, and `:not()`, `:has()`, `>` and descendant combinators.
-- For a rule about comments, use `comment: <regular expression>` instead of `selector`; it is tested against the
-  first line of every comment, ignoring case. `unless: <regular expression>` exempts a comment it matches.
-- `message` says what to do instead, not only what is wrong. An agent will read it and act on it.
-- `files` limits the rule to path globs. Leave it out to apply everywhere.
-- `ignore` exempts path globs, such as the one file allowed to do what the rule bans.
-- Make the selector narrow. A rule that fires on reasonable code teaches people to suppress it.
+- `selector` uses ESLint selector syntax over the syntax tree, with attribute tests (`[callee.property.name='then']`),
+  regular expressions (`[name=/^tmp/]`), `:not()`, `:has()`, `>` and descendant combinators.
+- `comment: <regular expression>` instead of `selector` tests the first line of every comment, ignoring case;
+  `unless:` exempts a comment it matches.
+- `needs: <regular expression>` skips files whose source cannot hold a match, before any tree work.
+- `message` says what to do instead, not only what is wrong. An agent reads it and acts on it.
+- `files` / `ignore` limit the rule to, or exempt, path globs; `skip: [tests, generated]` leaves those out.
 
-## 2. Check it
+## 2. A code rule, when a selector cannot express it
+
+`plugin/rules/<area>/<id>.mjs` exporting `{ id, pack, rule, bad, good }`, listed in that folder's `index.mjs`.
+
+## 3. Turn it on and check it
+
+Add `"intersite/<id>": "error"` to `plugin/oxlintrc.json`, then:
 
 ```bash
-npx intersite lint
+node --test tests/plugin/rules.test.mjs
 ```
 
-Prove the rule catches the real mistake, not just your example: if the bug came from a commit, check that commit's
-version of the file out into a scratch file (`git show <sha>:<path> > /tmp/before.ts`) and lint it; the rule must
-report it. Then add that code, trimmed, as a `bad` example.
-
-A new rule usually matches existing code. Fix those places if there are few. If there are many, and the new rule's
-are the only findings listed, record them so only new ones fail (this records every current finding), and say so in
-your summary:
-
-```bash
-npx intersite lint --write=init
-```
-
-## 3. When a selector cannot express it
-
-Rules that need logic (counting, comparing two nodes, reading comments) are code rules in the Intersite package
-itself: `lint/rules/<id>.mjs` exporting `{ id, pack, rule, bad, good }`. Propose that to the user instead of forcing
-a selector.
-
-## Sharing a rule across projects
-
-Move the entry from `lint.custom` into the Intersite package's `lint/packs/` folder (Swift rules: `lint/swift/rules.yml`) with a `pack`. Its test suite
-fails unless every `bad` example is reported and no `good` example is.
+It fails unless every `bad` example is reported, no `good` one is, and the preset lists every rule. Prove the rule
+catches the real mistake, not just your example: lint the file from the commit that had the bug and add that code,
+trimmed, as a `bad` example. Run it on a real project (read-only) before shipping; a rule that fires on reasonable code
+gets narrowed or dropped.

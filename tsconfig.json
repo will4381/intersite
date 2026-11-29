@@ -6,9 +6,15 @@
     "strict": true,
     "module": "nodenext",
     "target": "es2024",
-    "types": ["node"],
+    "types": [
+      "node"
+    ],
     "skipLibCheck": true
   },
-  "include": ["bin", "capture", "cli", "collector", "gates", "lint", "replay", "shared", "track", "test"],
-  "exclude": ["test/**/fixtures", "lint/rules/*/examples"]
+  "include": [
+    "bin",
+    "plugin",
+    "scan",
+    "tests"
+  ]
 }

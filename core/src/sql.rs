@@ -798,24 +798,6 @@ fn default_min_rows() -> f64 {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StatsOptions {
-    /// The first read's data, to subtract; absent on that first read.
-    #[serde(default)]
-    before: Option<serde_json::Value>,
-    #[serde(default = "default_min_rows")]
-    min_rows: f64,
-}
-
-/// pg_stat_statements before and after a traced run.
-pub fn stats(request: &Request) -> Result<Answer, String> {
-    let StatsOptions { before, min_rows } = request.options()?;
-    let url = request.database_url.as_deref().filter(|u| !u.is_empty()).ok_or("pg-stats needs a database URL")?;
-    let data = explain::stats(url, before.as_ref(), min_rows)?;
-    Ok(Answer { findings: vec![], summary: "pg_stat_statements read".into(), data: Some(data) })
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
     #[serde(default = "default_min_rows")]
     min_rows: f64,
@@ -1060,63 +1042,6 @@ mod explain {
             }
         }
         Ok((out, planned))
-    }
-
-    /// pg_stat_statements for this database: a snapshot, or with `before` the queries sent since, slowest first,
-    /// each with the planner's advice.
-    pub fn stats(url: &str, before: Option<&serde_json::Value>, min_rows: f64) -> Result<serde_json::Value, String> {
-        let mut client = connect(url)?;
-        let column = if client
-            .query_one(
-                "SELECT 1 FROM information_schema.columns WHERE table_name = 'pg_stat_statements' AND column_name = 'total_exec_time'",
-                &[],
-            )
-            .is_ok()
-        {
-            "total_exec_time"
-        } else {
-            "total_time"
-        };
-        let rows = client
-            .query(&format!("SELECT queryid::text, query, calls::float8, {column}::float8 FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())"), &[])
-            .map_err(|e| format!("pg_stat_statements is not readable ({e}): CREATE EXTENSION pg_stat_statements, with shared_preload_libraries = 'pg_stat_statements'"))?;
-        let now: serde_json::Map<String, serde_json::Value> = rows
-            .iter()
-            .map(|r| {
-                (
-                    r.get::<_, String>(0),
-                    serde_json::json!({ "query": r.get::<_, String>(1), "calls": r.get::<_, f64>(2), "ms": r.get::<_, f64>(3) }),
-                )
-            })
-            .collect();
-        let Some(before) = before else { return Ok(serde_json::json!({ "snapshot": now })) };
-        let mut since: Vec<(f64, f64, String)> = now
-            .iter()
-            .filter_map(|(id, v)| {
-                let calls = v["calls"].as_f64()? - before["snapshot"][id]["calls"].as_f64().unwrap_or(0.0);
-                let ms = v["ms"].as_f64()? - before["snapshot"][id]["ms"].as_f64().unwrap_or(0.0);
-                let query = v["query"].as_str()?.to_string();
-                (calls > 0.0 && !query.contains("pg_stat_statements")).then_some((ms, calls, query))
-            })
-            .collect();
-        since.sort_by(|a, b| b.0.total_cmp(&a.0));
-        since.truncate(10);
-        let lines: Vec<serde_json::Value> = since
-            .into_iter()
-            .map(|(ms, calls, query)| {
-                let read = query.trim_start().to_uppercase();
-                let advice =
-                    if read.starts_with("SELECT") || read.starts_with("UPDATE") || read.starts_with("DELETE") || read.starts_with("WITH") {
-                        advice(&mut client, &query, min_rows)
-                            .and_then(|found| found.into_iter().next())
-                            .map(|(table, _, size, fix)| format!("Seq Scan on {table} (~{} rows): {fix}", size as u64))
-                    } else {
-                        None
-                    };
-                serde_json::json!({ "query": query, "calls": calls, "totalMs": (ms * 10.0).round() / 10.0, "advice": advice })
-            })
-            .collect();
-        Ok(serde_json::json!({ "since": lines }))
     }
 }
 

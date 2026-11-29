@@ -3,7 +3,7 @@ name = "intersite-core"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Intersite's analysis engine: SQL, regex, tracing, meaning-based twins and money drift, called by the Node CLI over JSON"
+description = "Intersite's analysis engine: similar and duplicate code, the import graph, schemas and SQL, repeated decisions; called by `intersite scan` over JSON"
 
 [[bin]]
 name = "intersite-core"
@@ -28,6 +28,3 @@ postgres = { version = "0.19.14", features = ["with-serde_json-1"] }
 postgres-native-tls = "0.5.3"
 native-tls = "0.2.18"
 oxc_resolver = "=11.23.0"
-serde_yaml = "0.9"
-base64 = "0.22"
-ureq = { version = "2.12", default-features = false, features = ["native-tls", "json"] }

@@ -44,9 +44,6 @@ pub enum Kind {
 }
 
 pub struct Name {
-    /// The name imported: `default` for a default import.
-    pub name: String,
-    pub line: u32,
     /// `import { type A }`: erased when compiled.
     pub type_only: bool,
 }
@@ -59,13 +56,11 @@ pub struct Import {
     pub names: Vec<Name>,
     /// `export * from "x"`: everything x exports is exported again.
     pub star: bool,
-    /// Inside a `try`: an optional dependency, tried and allowed to fail.
-    pub in_try: bool,
 }
 
 impl Import {
     fn new(spec: String, kind: Kind, line: u32) -> Self {
-        Import { spec, kind, line, names: vec![], star: false, in_try: false }
+        Import { spec, kind, line, names: vec![], star: false }
     }
 
     /// Gone once compiled: `import type`, or only `type` names.
@@ -124,9 +119,6 @@ pub struct Graph {
     /// Per file, the target of each of its imports, in order.
     pub targets: HashMap<String, Vec<Target>>,
     pub packages: Vec<Package>,
-    pub files: HashSet<String>,
-    /// Lowercased paths, to find an import whose case differs from the file's.
-    pub lower: HashMap<String, String>,
     aliases: BTreeMap<String, Vec<Alias>>,
 }
 
@@ -145,15 +137,6 @@ pub fn parent(p: &str) -> &str {
 
 pub fn basename(p: &str) -> &str {
     p.rfind('/').map_or(p, |i| &p[i + 1..])
-}
-
-/// A path without its last extension (`a/b.test.ts` is `a/b.test`); a dotfile keeps its name.
-pub fn no_ext(path: &str) -> &str {
-    let name = basename(path);
-    match name.rfind('.') {
-        Some(i) if i > 0 && i + 1 < name.len() => &path[..path.len() - name.len() + i],
-        _ => path,
-    }
 }
 
 /// A path without any extension (`a/b.test.ts` is `a/b`); a dotfile keeps its name.
@@ -323,7 +306,6 @@ struct Walker<'s> {
     lines: Lines,
     module: Module,
     functions: u32,
-    tries: u32,
 }
 
 impl Walker<'_> {
@@ -350,7 +332,7 @@ impl Walker<'_> {
     fn dynamic(&mut self, kind: Kind, arg: Option<&Expression>, offset: u32) {
         let Some(spec) = arg.and_then(|a| crate::js::string(a, true)).map(str::to_string) else { return };
         let line = self.line(offset);
-        self.module.imports.push(Import { in_try: self.tries > 0, ..Import::new(spec, kind, line) });
+        self.module.imports.push(Import::new(spec, kind, line));
     }
 }
 
@@ -365,18 +347,6 @@ impl<'a> Visit<'a> for Walker<'_> {
         self.functions += 1;
         walk::walk_arrow_function_expression(self, it);
         self.functions -= 1;
-    }
-
-    fn visit_try_statement(&mut self, it: &TryStatement<'a>) {
-        self.tries += 1;
-        self.visit_block_statement(&it.block);
-        self.tries -= 1;
-        if let Some(handler) = &it.handler {
-            self.visit_catch_clause(handler);
-        }
-        if let Some(finalizer) = &it.finalizer {
-            self.visit_block_statement(finalizer);
-        }
     }
 
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
@@ -443,7 +413,7 @@ fn export_name(n: &ModuleExportName) -> String {
 /// Reads one file: imports, exports and what its directives and environment reads say about where it runs.
 pub fn read_module(path: &str, src: &str) -> Option<Module> {
     crate::js::parse(path, src, |program| {
-        let mut w = Walker { src, lines: Lines::new(src), module: Module::default(), functions: 0, tries: 0 };
+        let mut w = Walker { src, lines: Lines::new(src), module: Module::default(), functions: 0 };
         for d in &program.directives {
             match d.directive.as_str() {
                 "use client" => w.module.client = true,
@@ -463,14 +433,8 @@ pub fn read_module(path: &str, src: &str) -> Option<Module> {
                     let mut names = vec![];
                     for s in d.specifiers.iter().flatten() {
                         match s {
-                            ImportDeclarationSpecifier::ImportSpecifier(s) => names.push(Name {
-                                name: export_name(&s.imported),
-                                line: w.line(s.span.start),
-                                type_only: s.import_kind.is_type(),
-                            }),
-                            ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
-                                names.push(Name { name: "default".into(), line: w.line(s.span.start), type_only: false })
-                            }
+                            ImportDeclarationSpecifier::ImportSpecifier(s) => names.push(Name { type_only: s.import_kind.is_type() }),
+                            ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => names.push(Name { type_only: false }),
                             ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => {}
                         }
                     }
@@ -523,11 +487,7 @@ pub fn read_module(path: &str, src: &str) -> Option<Module> {
                     if let Some(source) = &d.source {
                         reexports += 1;
                         let line = w.line(source.span.start);
-                        let names = d
-                            .specifiers
-                            .iter()
-                            .map(|s| Name { name: export_name(&s.local), line: w.line(s.span.start), type_only: s.export_kind.is_type() })
-                            .collect();
+                        let names = d.specifiers.iter().map(|s| Name { type_only: s.export_kind.is_type() }).collect();
                         let kind = if d.export_kind.is_type() { Kind::Type } else { Kind::ReExport };
                         w.module.imports.push(Import { names, ..Import::new(source.value.to_string(), kind, line) });
                     } else if d.declaration.is_none() {
@@ -693,8 +653,6 @@ impl Graph {
         let mut graph = Graph {
             root: root.to_string(),
             packages: packages(root, files),
-            files: files.iter().cloned().collect(),
-            lower: files.iter().map(|f| (f.to_lowercase(), f.clone())).collect(),
             aliases: aliases(root, files),
             modules,
             targets: HashMap::new(),
@@ -876,47 +834,6 @@ impl Graph {
         self.packages_of(file).iter().any(|p| p.deps.contains(name) || p.deps.contains(&types) || p.name.as_deref() == Some(name))
             || self.packages.iter().any(|p| p.name.as_deref() == Some(name))
     }
-
-    /// Everything a file exports, through `export *` chains; None when that cannot be listed.
-    pub fn exports_of(&self, file: &str, versions: &HashMap<String, Module>) -> Option<HashSet<String>> {
-        let mut out = HashSet::new();
-        let mut stack = vec![file.to_string()];
-        let mut seen = HashSet::new();
-        while let Some(f) = stack.pop() {
-            if !seen.insert(f.clone()) {
-                continue;
-            }
-            let m = versions.get(&f).or_else(|| self.modules.get(&f))?;
-            if m.open {
-                return None;
-            }
-            out.extend(m.exports.iter().cloned());
-            for (i, import) in m.imports.iter().enumerate() {
-                if !import.star {
-                    continue;
-                }
-                // A re-export from the base version of a file is resolved against today's tree: close enough.
-                let target = self.targets.get(&f).and_then(|t| t.get(i)).cloned().or_else(|| {
-                    match join(parent(&f), &import.spec).and_then(|p| self.find_file(&p)) {
-                        Some(found) => Some(Target::File(found)),
-                        None => Some(Target::Missing),
-                    }
-                });
-                match target {
-                    Some(Target::File(next)) if CODE.is_match(&next) && !next.ends_with(".json") => stack.push(next),
-                    _ => return None,
-                }
-            }
-        }
-        // `export *` never re-exports a default, but a file's own default stays.
-        out.remove("default");
-        if let Some(m) = versions.get(file).or_else(|| self.modules.get(file)) {
-            if m.exports.contains("default") {
-                out.insert("default".into());
-            }
-        }
-        Some(out)
-    }
 }
 
 fn resolve_options(tsconfig: bool) -> ResolveOptions {
@@ -952,32 +869,6 @@ fn resolve_options(tsconfig: bool) -> ResolveOptions {
     }
 }
 
-/// A glob over repository paths: `**` any folders, `*` within one name, `?` one character.
-pub fn glob(pattern: &str) -> Option<Regex> {
-    let mut re = String::from("^");
-    let chars: Vec<char> = pattern.trim_start_matches("./").chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
-            '*' if chars.get(i + 1) == Some(&'*') => {
-                i += 1;
-                if chars.get(i + 1) == Some(&'/') {
-                    i += 1;
-                    re.push_str("(?:.*/)?");
-                } else {
-                    re.push_str(".*");
-                }
-            }
-            '*' => re.push_str("[^/]*"),
-            '?' => re.push_str("[^/]"),
-            c => re.push_str(&regex::escape(&c.to_string())),
-        }
-        i += 1;
-    }
-    re.push('$');
-    Regex::new(&re).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -985,7 +876,7 @@ mod tests {
     #[test]
     fn path_helpers() {
         assert_eq!((parent("a/b.ts"), parent("b.ts"), basename("a/b.ts")), ("a", "", "b.ts"));
-        assert_eq!((no_ext("a/b.test.ts"), no_ext("a/.env"), no_ext("a/b.")), ("a/b.test", "a/.env", "a/b."));
+
         assert_eq!((no_exts("src/a.test.ts"), no_exts("a/.env")), ("src/a", "a/.env"));
         assert_eq!(normalize("src/a/../b/./c").as_deref(), Some("src/b/c"));
         assert_eq!((join("", "./x"), join("a", "../../x")), (Some("x".to_string()), None));
@@ -996,24 +887,20 @@ mod tests {
         let src = "'use client';\nimport a, { b, type C } from './a';\nimport type { D } from './d';\nimport './side.css';\nimport * as ns from 'pkg';\nexport { e } from './e';\nexport * from './f';\nexport * as g from './g';\nexport const { h, i: [j] } = obj;\nexport function k() {}\nexport type L = 1;\nexport interface M {}\nexport enum N {}\nexport default 1;\nconst url = process.env.DATABASE_URL;\nfunction later() { return process.env.LATER; }\nconst x = require('x');\ntry { require('optional'); } catch {}\nconst y = import('./lazy');\n";
         let m = read_module("a.tsx", src).unwrap();
         assert!(m.client && !m.server && !m.open && !m.barrel);
-        let imports: Vec<(&str, Kind, Vec<&str>, bool, bool)> = m
-            .imports
-            .iter()
-            .map(|i| (i.spec.as_str(), i.kind, i.names.iter().map(|n| n.name.as_str()).collect(), i.star, i.in_try))
-            .collect();
+        let imports: Vec<(&str, Kind, usize, bool)> = m.imports.iter().map(|i| (i.spec.as_str(), i.kind, i.names.len(), i.star)).collect();
         assert_eq!(
             imports,
             vec![
-                ("./a", Kind::Static, vec!["default", "b", "C"], false, false),
-                ("./d", Kind::Type, vec!["D"], false, false),
-                ("./side.css", Kind::Side, vec![], false, false),
-                ("pkg", Kind::Static, vec![], false, false),
-                ("./e", Kind::ReExport, vec!["e"], false, false),
-                ("./f", Kind::ReExport, vec![], true, false),
-                ("./g", Kind::ReExport, vec![], false, false),
-                ("x", Kind::Require, vec![], false, false),
-                ("optional", Kind::Require, vec![], false, true),
-                ("./lazy", Kind::Dynamic, vec![], false, false),
+                ("./a", Kind::Static, 3, false),
+                ("./d", Kind::Type, 1, false),
+                ("./side.css", Kind::Side, 0, false),
+                ("pkg", Kind::Static, 0, false),
+                ("./e", Kind::ReExport, 1, false),
+                ("./f", Kind::ReExport, 0, true),
+                ("./g", Kind::ReExport, 0, false),
+                ("x", Kind::Require, 0, false),
+                ("optional", Kind::Require, 0, false),
+                ("./lazy", Kind::Dynamic, 0, false),
             ]
         );
         let mut exports: Vec<&str> = m.exports.iter().map(String::as_str).collect();
@@ -1040,8 +927,6 @@ mod tests {
         assert_eq!(normalize("a/./b/../c"), Some("a/c".into()));
         assert_eq!(normalize("../a"), None);
         assert_eq!(jsonc("{\n // c\n \"a\": \"http://x\", /* b */ \"b\": [1,],\n}").unwrap()["a"], "http://x");
-        let g = glob("src/features/*/**").unwrap();
-        assert!(g.is_match("src/features/cart/a/b.ts") && !g.is_match("src/lib/a.ts"));
     }
 
     #[test]

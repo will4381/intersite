@@ -35,7 +35,7 @@ jobs:
           path: core/target/release/intersite-core
           retention-days: 1
 
-  # Intersite's own gates and checks (the JSDoc type check among them) on what this push or pull request changed.
+  # Intersite's own lint, types and scan on what this push or pull request changed.
   self:
     needs: engine
     runs-on: ubuntu-24.04
@@ -53,12 +53,14 @@ jobs:
           name: engine-ubuntu-24.04
           path: core/target/release
       - run: chmod +x core/target/release/intersite-core
-      - name: npm run check
+      - run: npm run typecheck
+      - run: npm run lint
+      - name: intersite scan
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then BASE=HEAD~1; fi
-          npm run check -- --base "$BASE"
+          node bin/intersite.mjs scan --base "$BASE"
 
   test:
     needs: engine

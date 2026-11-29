@@ -1,6 +1,6 @@
 //! The boundaries check: imports that cross a line the project draws. A relative path into another workspace
 //! package, a workspace package used but not declared, a new barrel file, server-only code pulled into a
-//! `"use client"` module, and (when configured) an import against the declared layers or between features.
+//! `"use client"` module.
 
 use regex::Regex;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -108,10 +108,7 @@ fn package_of<'g>(graph: &'g Graph, file: &str) -> Option<&'g Package> {
 }
 
 /// Whether an index file is what its package publishes: a package entry, or a folder an `exports` subpath names.
-fn is_entry(graph: &Graph, file: &str, entry_globs: &[Regex], prefix: &str) -> bool {
-    if entry_globs.iter().any(|g| g.is_match(file.strip_prefix(prefix).unwrap_or(file))) {
-        return true;
-    }
+fn is_entry(graph: &Graph, file: &str) -> bool {
     let Some(p) = package_of(graph, file) else { return false };
     let inside = if p.dir.is_empty() { file } else { &file[p.dir.len() + 1..] };
     let short = BUILT.replace(inside, "");
@@ -125,19 +122,12 @@ fn is_entry(graph: &Graph, file: &str, entry_globs: &[Regex], prefix: &str) -> b
     })
 }
 
-/// What gates/imports.mjs `graphGate` sends, plus the config's entry paths, layers and features.
+/// What scan/graph.mjs `graphGate` sends.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
     /// Files the change added.
     fresh: HashSet<String>,
-    #[serde(default)]
-    entry_paths: Vec<String>,
-    #[serde(default)]
-    layers: Vec<Layer>,
-    /// A glob whose `*` is a feature folder, as `src/features/*`.
-    #[serde(default)]
-    features: Option<String>,
     #[serde(rename = "changed")]
     _changed: serde::de::IgnoredAny,
     #[serde(rename = "gone")]
@@ -146,42 +136,9 @@ struct Options {
     _base: serde::de::IgnoredAny,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Layer {
-    name: String,
-    paths: Vec<String>,
-}
-
-struct Layers {
-    layers: Vec<(String, Vec<Regex>)>,
-    features: Option<Regex>,
-}
-
-impl Layers {
-    fn read(layers: &[Layer], features: Option<&str>) -> Layers {
-        let layers = layers.iter().map(|l| (l.name.clone(), l.paths.iter().filter_map(|g| graph::glob(g)).collect())).collect();
-        let features = features.and_then(|f| {
-            let pattern = graph::glob(f)?.as_str().trim_end_matches('$').replacen("[^/]*", "([^/]+)", 1);
-            Regex::new(&format!("{pattern}(?:/|$)")).ok()
-        });
-        Layers { layers, features }
-    }
-
-    fn layer(&self, path: &str) -> Option<usize> {
-        self.layers.iter().position(|(_, globs)| globs.iter().any(|g| g.is_match(path)))
-    }
-
-    fn feature<'p>(&self, path: &'p str) -> Option<&'p str> {
-        self.features.as_ref()?.captures(path).and_then(|c| c.get(1)).map(|m| m.as_str())
-    }
-}
-
 pub fn run(request: &Request) -> Result<Answer, String> {
     let graph = Graph::build(&request.root, &request.files);
-    let Options { fresh, entry_paths, layers, features, .. } = request.options()?;
-    let entry_globs: Vec<Regex> = entry_paths.iter().filter_map(|g| graph::glob(g)).collect();
-    let layers = Layers::read(&layers, features.as_deref());
+    let Options { fresh, .. } = request.options()?;
     let prefix = request.prefix.as_str();
     let mut findings = Vec::new();
     let mut project: Vec<&String> =
@@ -234,43 +191,12 @@ pub fn run(request: &Request) -> Result<Answer, String> {
                     }
                 }
             }
-            if let Target::File(t) = target {
-                if import.erased() {
-                    continue;
-                }
-                let (from, to) = (file.strip_prefix(prefix).unwrap_or(file), t.strip_prefix(prefix).unwrap_or(t));
-                if let (Some(a), Some(b)) = (layers.layer(from), layers.layer(to)) {
-                    if b < a {
-                        let order: Vec<&str> = layers.layers.iter().map(|(n, _)| n.as_str()).collect();
-                        findings.push(Finding {
-                            file: (*file).clone(),
-                            line: import.line,
-                            target: format!("boundaries:{name}:{spec}"),
-                            message: format!("{name}:{} imports {} from layer {}, above its own layer {}: layers import only downward ({}); move what both need down a layer, or pass it in from above", import.line, rel(prefix, t), layers.layers[b].0, layers.layers[a].0, order.join(" > ")),
-                        });
-                        continue;
-                    }
-                }
-                if let (Some(a), Some(b)) = (layers.feature(from), layers.feature(to)) {
-                    if a != b {
-                        findings.push(Finding {
-                            file: (*file).clone(),
-                            line: import.line,
-                            target: format!("boundaries:{name}:{spec}"),
-                            message: format!("{name}:{} imports {} from feature {b} into feature {a}: features do not import each other; move what both need into a shared folder", import.line, rel(prefix, t)),
-                        });
-                    }
-                }
-            }
         }
     }
 
     // 3. Barrels: a new index file of re-exports, or an existing one growing, unless the project keeps barrels.
-    let barrels: Vec<&String> = project
-        .iter()
-        .copied()
-        .filter(|f| INDEX.is_match(f) && graph.modules[f.as_str()].barrel && !is_entry(&graph, f, &entry_globs, prefix))
-        .collect();
+    let barrels: Vec<&String> =
+        project.iter().copied().filter(|f| INDEX.is_match(f) && graph.modules[f.as_str()].barrel && !is_entry(&graph, f)).collect();
     let whole = request.added.is_none();
     let kept = barrels.iter().filter(|f| whole || !fresh.contains(f.as_str())).count();
     if kept < 3 {
@@ -425,15 +351,5 @@ mod tests {
             graph::read_module("env.ts", "export const env = createEnv({ runtimeEnv: { DATABASE_URL: process.env.DATABASE_URL } });\n")
                 .unwrap();
         assert_eq!(server_reason(&t3), None);
-    }
-
-    #[test]
-    fn layers_and_features() {
-        let layer = |name: &str, glob: &str| Layer { name: name.into(), paths: vec![glob.into()] };
-        let l = Layers::read(&[layer("app", "src/app/**"), layer("shared", "src/shared/**")], Some("src/features/*"));
-        assert_eq!(l.layer("src/app/page.tsx"), Some(0));
-        assert_eq!(l.layer("src/shared/ui/button.tsx"), Some(1));
-        assert_eq!(l.feature("src/features/cart/api.ts"), Some("cart"));
-        assert_eq!(l.feature("src/lib/x.ts"), None);
     }
 }

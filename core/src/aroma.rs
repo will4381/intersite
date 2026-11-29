@@ -522,46 +522,6 @@ pub fn units(path: &str, text: &str) -> Vec<Unit> {
         .collect()
 }
 
-/// The code on lines `from` to `to` of a file, as a query.
-pub fn lines(path: &str, text: &str, from: u32, to: u32) -> Option<Unit> {
-    let found = analyze(path, text, false)?;
-    let leaves: Vec<Featured> = found.leaves.into_iter().filter(|l| l.line >= from && l.line <= to).collect();
-    let (bag, set) = bags(&leaves);
-    Some(Unit { name: format!("lines {from}-{to}"), line: from, end_line: to, leaves, bag, set })
-}
-
-/// A query from loose code that may be only statements, a method or an expression, as cut from a function body.
-pub fn snippet(text: &str, ext: &str) -> Option<Unit> {
-    for (before, after) in [("", ""), ("function snippet() {\n", "\n}"), ("class Snippet {\n", "\n}"), ("(\n", "\n)")] {
-        let Some(found) = analyze(&format!("snippet{ext}"), &format!("{before}{text}{after}"), true) else { continue };
-        if found.leaves.is_empty() {
-            continue;
-        }
-        let shift = u32::from(!before.is_empty());
-        let leaves: Vec<Featured> = found.leaves.into_iter().map(|l| Featured { line: l.line - shift, ..l }).collect();
-        let (bag, set) = bags(&leaves);
-        return Some(Unit { name: "snippet".into(), line: 1, end_line: text.split('\n').count() as u32, leaves, bag, set });
-    }
-    None
-}
-
-/// How many values two sorted sets share.
-pub fn overlap(a: &[i32], b: &[i32]) -> usize {
-    let (mut i, mut j, mut n) = (0, 0, 0);
-    while i < a.len() && j < b.len() {
-        match a[i].cmp(&b[j]) {
-            std::cmp::Ordering::Equal => {
-                n += 1;
-                i += 1;
-                j += 1;
-            }
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-        }
-    }
-    n
-}
-
 /// Each feature's count in a bag.
 pub fn counts(bag: &[i32]) -> HashMap<i32, usize> {
     let mut out = HashMap::new();
@@ -775,9 +735,6 @@ mod tests {
         assert_eq!(hash_of("a"), -468965076);
         let u = units("a.ts", "export function groupBy(items, keyOf) {\n  const groups = new Map();\n  for (const item of items) groups.set(keyOf(item), item);\n  return groups;\n}\nconst Card = memo(() => 1);\n");
         assert_eq!(u.iter().map(|u| (u.name.as_str(), u.line, u.end_line)).collect::<Vec<_>>(), vec![("groupBy", 1, 5), ("Card", 6, 6)]);
-        let q = snippet("const buckets = new Map();\nfor (const entry of entries) buckets.set(pick(entry), entry);", ".ts").unwrap();
-        let (score, kept) = prune(&counts(&q.bag), &u[0].leaves);
-        assert!(score as f64 / q.bag.len() as f64 > 0.5 && !kept.is_empty());
         assert_eq!(span(&[3, 4, 5, 6, 7, 8, 9, 10, 11, 30]), (3, 11));
     }
 }
