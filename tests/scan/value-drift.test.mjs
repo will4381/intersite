@@ -47,3 +47,16 @@ test("in a monorepo, an app's copy is checked against a shared package, and the 
   r.commit("raise the fee");
   assert.deepEqual(await check(r.cwd, EMPTY_TREE), ['src/page.tsx:1 says 1.5% ("The payment fee is 1.5% plus 30¢ per payment.") but PRICING.paymentFeeBps is 2% at ../../packages/shared/pricing.ts:2: read the number from the constant, or fix whichever is wrong']);
 });
+
+test("a percent-named rate under 1 is the fraction (FEE_PCT = 0.029 is 2.9%), and 0.5 still agrees with 0.5%", async () => {
+  const fee = "export const PROCESSING_FEE_PCT = 0.029;\n";
+  const copy = 'export const note = "The processing fee is 2.9% of the total.";\n';
+  const r = repo({ "src/fee.ts": fee, "src/ui/note.ts": copy });
+  r.write({ "src/ui/note.ts": copy.replace("total.", "total you pay.") });
+  assert.deepEqual(await check(r.cwd), []);
+  r.write({ "src/fee.ts": fee.replace("0.029", "0.035") });
+  assert.deepEqual(await check(r.cwd), ['src/ui/note.ts:1 says 2.9% ("The processing fee is 2.9% of the total you pay.") but PROCESSING_FEE_PCT is 3.5% at src/fee.ts:1: read the number from the constant, or fix whichever is wrong']);
+  const s = repo({ "src/fee.ts": "export const SERVICE_FEE_PERCENT = 0.5;\nexport const PLATFORM_FEE_PERCENT = 2.9;\n" });
+  s.write({ "src/ui/note.ts": 'export const a = "The service fee is 0.5% per order.";\nexport const b = "The platform fee is 2.9% per order.";\n' });
+  assert.deepEqual(await check(s.cwd), []);
+});
