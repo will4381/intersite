@@ -115,6 +115,15 @@ struct Constant {
     key: String,
     kind: Option<Kind>,
     normal: f64,
+    /// A percent-named value under 1 is read as the fraction code usually means (`FEE_PCT = 0.029` is 2.9%); this is
+    /// its other reading in percent points (0.029%), which copy may also state (`FEE_PERCENT = 0.5` for 0.5%).
+    points: Option<f64>,
+}
+
+impl Constant {
+    fn holds(&self, value: f64) -> bool {
+        same(self.normal, value) || self.points.is_some_and(|p| same(p, value))
+    }
 }
 
 struct Claim {
@@ -184,6 +193,11 @@ fn constant(file: &str, line: u32, path: &[String], value: f64) -> Option<Consta
     }
     key.sort();
     key.dedup();
+    let (normal, points) = match found_unit {
+        Some((scale, Kind::Fraction)) if scale == 0.01 && value > 0.0 && value < 1.0 => (value, Some(value * scale)),
+        Some((scale, _)) => (value * scale, None),
+        None => (value, None),
+    };
     Some(Constant {
         file: file.to_string(),
         line,
@@ -191,7 +205,8 @@ fn constant(file: &str, line: u32, path: &[String], value: f64) -> Option<Consta
         words,
         key: key.join(" "),
         kind: found_unit.map(|u| u.1),
-        normal: value * found_unit.map_or(1.0, |u| u.0),
+        normal,
+        points,
     })
 }
 
@@ -465,7 +480,7 @@ pub fn run(request: &Request) -> Result<Answer, String> {
     let mut reported = std::collections::HashSet::new();
     for claim in &claims {
         let targets = about(claim, &constants);
-        if targets.is_empty() || targets.iter().any(|c| same(c.normal, claim.value)) {
+        if targets.is_empty() || targets.iter().any(|c| c.holds(claim.value)) {
             continue;
         }
         if !request.changed(&claim.file, claim.line) && !targets.iter().any(|c| request.changed(&c.file, c.line)) {
@@ -506,7 +521,10 @@ pub fn run(request: &Request) -> Result<Answer, String> {
     for key in order {
         let list = &by_key[&key];
         let first = list[0];
-        let Some(other) = list.iter().find(|c| c.file != first.file && !same(c.normal, first.normal)) else { continue };
+        let Some(other) = list.iter().find(|c| c.file != first.file && !c.holds(first.normal) && !first.points.is_some_and(|p| c.holds(p)))
+        else {
+            continue;
+        };
         if !list.iter().any(|c| request.changed(&c.file, c.line)) {
             continue;
         }
@@ -550,6 +568,9 @@ mod tests {
             vec![("PRICING.paymentFeeBps", "fee payment", 0.015), ("PRICING.paymentFeeFixedCents", "fee fixed payment", 30.0)]
         );
         assert_eq!(claims.iter().map(|c| c.said.as_str()).collect::<Vec<_>>(), vec!["1.5%", "30¢"]);
+        let (rates, _) = read("f.ts", "export const FEE_PCT = 0.029;\nexport const TAX_PERCENT = 2.9;\n");
+        assert_eq!(rates.iter().map(|c| (c.normal * 1e6).round() / 1e6).collect::<Vec<_>>(), vec![0.029, 0.029]);
+        assert!(rates[0].holds(0.00029) && !rates[1].holds(0.00029));
         assert_eq!(show(0.0125, Kind::Fraction), "1.25%");
         assert_eq!(show(30.0, Kind::Cents), "$0.30");
     }
