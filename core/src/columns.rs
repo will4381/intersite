@@ -1777,9 +1777,18 @@ pub fn run(request: &Request) -> Result<Answer, String> {
     }
     findings.append(&mut unknown.findings);
 
-    // (c): the change removed the last write of a column.
+    // (c): the change removed the last write of a column. An old text is compared only where the writes collected now
+    // include the file, or the change deleted it: a file `text::read` skips now (over the size limit, binary or
+    // generated) adds no writes above, so its old text, read whole, would make every column it writes look removed.
+    // The old text is held to the same limits.
+    let before: Vec<(&String, &String)> = before
+        .iter()
+        .filter(|(f, t)| {
+            text::accepts(f, t) && (!std::path::Path::new(&request.root).join(f).exists() || text::read(&request.root, f).is_some())
+        })
+        .collect();
     if !before.is_empty() {
-        let olds: Vec<(String, Uses)> = before.iter().map(|(f, t)| (f.clone(), uses(f, t))).collect();
+        let olds: Vec<(String, Uses)> = before.iter().map(|(f, t)| ((*f).clone(), uses(f, t))).collect();
         let pairs: Vec<(&str, &Uses)> = olds.iter().map(|(f, u)| (f.as_str(), u)).collect();
         let old = model.written(&pairs);
         let mut gone: Vec<_> = old.cols.iter().filter(|(k, _)| !written.cols.contains_key(*k)).collect();
@@ -2004,6 +2013,27 @@ mod tests {
             "export const ship = (id: string) => db.query('UPDATE orders SET note = $1, shipped_at = now() WHERE id = $2', ['x', id]);\n";
         let removed = run_files("removed", &files, Some(&[("src/orders.ts", &[])]), &[("src/orders.ts", before)]);
         assert_eq!(targets(&removed), vec!["columns:last-write:orders.shipped_at"]);
+    }
+
+    #[test]
+    fn a_file_read_now_or_deleted_is_compared_with_its_old_text_and_a_file_skipped_for_its_size_is_not() {
+        let migration = "create table orders (id uuid primary key, total int not null, note text);\n";
+        let add = "export const add = () => db.query('INSERT INTO orders (id, total) VALUES ($1, 1)');\n";
+        let ship = "export const ship = (id: string) => db.query('UPDATE orders SET note = $1 WHERE id = $2', ['x', id]);\n";
+        // A file over the size limit, edited without touching its write: the writes collected now skip it, so its old
+        // text is not compared, and the note it still writes is not reported as removed.
+        let big = format!("{ship}{}", "// a long file\n".repeat(40_000));
+        let skipped = [("db/migrations/001.sql", migration), ("src/add.ts", add), ("src/ship.ts", big.as_str())];
+        let edited = run_files("too-large", &skipped, Some(&[("src/ship.ts", &[2])]), &[("src/ship.ts", big.as_str())]);
+        assert_eq!(targets(&edited), Vec::<String>::new());
+        // A file the change deletes is compared: its write is gone.
+        let deleted = run_files(
+            "deleted",
+            &[("db/migrations/001.sql", migration), ("src/add.ts", add)],
+            Some(&[("src/ship.ts", &[])]),
+            &[("src/ship.ts", ship)],
+        );
+        assert_eq!(targets(&deleted), vec!["columns:last-write:orders.note"]);
     }
 
     #[test]
